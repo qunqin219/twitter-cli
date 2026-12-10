@@ -3,6 +3,18 @@
 Fork of [public-clis/twitter-cli](https://github.com/public-clis/twitter-cli).
 Only fork-specific releases are listed here; everything up to `0.8.6` is upstream work.
 
+## 0.8.10
+
+- **fix(mutations):** recover `ClientTransaction` from a stale cache when X ships a
+  frontend without the `ondemand.s` chunk table. The 2026-12-10 roll-out moved the web
+  client to a Vite build (`abs.twimg.com/x-web/assets/*`), which carries no chunk table,
+  so a live bootstrap raised `'NoneType' object has no attribute 'group'` and every
+  mutation needing `x-client-transaction-id` (bookmarks first) answered HTTP 404.
+  The cached bundle still generates accepted transaction ids, so it is reused instead of
+  failing; the 1h TTL is bypassed only as a fallback, and a cache without an
+  `ondemand.s` entry is rejected.
+- **test:** regression test for the stale-cache fallback.
+
 ## 0.8.9
 
 - **fix(mutations):** bookmarks (and any mutation needing a transaction id) no longer fail with

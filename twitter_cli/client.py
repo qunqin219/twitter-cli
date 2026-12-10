@@ -1155,9 +1155,15 @@ class TwitterClient:
         home = os.path.expanduser("~")
         return os.path.join(home, ".twitter-cli", "transaction_cache.json")
 
-    def _load_ct_cache(self):
-        # type: () -> bool
-        """Try to load ClientTransaction from cache.  Returns True on success."""
+    def _load_ct_cache(self, allow_stale=False):
+        # type: (bool) -> bool
+        """Try to load ClientTransaction from cache.  Returns True on success.
+
+        ``allow_stale`` lets the 1h TTL be ignored: X's frontend occasionally
+        ships without the ``ondemand.s`` chunk table, which makes a live
+        bootstrap impossible, while an older bundle still produces valid
+        ``x-client-transaction-id`` values.
+        """
         try:
             cache_path = self._ct_cache_path()
             if not os.path.exists(cache_path):
@@ -1165,11 +1171,20 @@ class TwitterClient:
             with open(cache_path, "r", encoding="utf-8") as f:
                 cache = json.load(f)
             # Check TTL (1 hour)
-            if time.time() - cache.get("created_at", 0) > 3600:
-                return False
+            age = time.time() - cache.get("created_at", 0)
+            if age > 3600:
+                if not allow_stale:
+                    return False
+                logger.warning(
+                    "Using stale ClientTransaction cache (%.1fh old); live bootstrap is unavailable",
+                    age / 3600.0,
+                )
             home_html = cache.get("home_html", "")
             ondemand_text = cache.get("ondemand_text", "")
             if not home_html or not ondemand_text:
+                return False
+            if "ondemand.s" not in home_html:
+                logger.warning("Cached homepage has no ondemand.s chunk entry; ignoring cache")
                 return False
             home_page_response = bs4.BeautifulSoup(home_html, "html.parser")
             self._client_transaction = ClientTransaction(
@@ -1258,6 +1273,11 @@ class TwitterClient:
             self._save_ct_cache(home_html, ondemand_text)
         except Exception as exc:
             logger.warning("Failed to init ClientTransaction: %s", exc)
+            # X sometimes ships a frontend without the ondemand.s chunk table,
+            # so a live bootstrap cannot work. An older cached bundle still
+            # yields valid x-client-transaction-id values.
+            if self._load_ct_cache(allow_stale=True):
+                logger.info("ClientTransaction recovered from stale cache")
 
     def _build_headers(self, url="", method="GET"):
         # type: (str, str) -> Dict[str, str]

@@ -1774,3 +1774,49 @@ class TestClientTransactionBootstrap:
         # Both fetches go through _authed_url_fetch, which injects the session
         # cookies itself; that is what makes the signed-in chunk table visible.
         assert all("ondemand" in c[0] or c[0].endswith("/home") for c in calls)
+
+    def test_bootstrap_falls_back_to_stale_cache(self, monkeypatch, tmp_path):
+        """X sometimes ships a frontend without the ondemand.s chunk table.
+
+        A live bootstrap then raises (``NoneType.group``), and without a
+        fallback every bookmark answers HTTP 404. The cached bundle from an
+        earlier day still produces valid transaction ids, so it is reused.
+        """
+        import json
+        import time
+
+        import twitter_cli.client as client_mod
+
+        client = TwitterClient("auth-token", "csrf-token")
+        client._ct_init_attempted = False
+        client._client_transaction = None
+
+        cache_file = tmp_path / "transaction_cache.json"
+        cache_file.write_text(
+            json.dumps(
+                {
+                    "home_html": '<html>,7:"ondemand.s"</html>',
+                    "ondemand_text": "cached bundle",
+                    "created_at": time.time() - 30 * 3600,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        loaded = {}
+
+        class FakeCT:
+            def __init__(self, home_page_response, ondemand_file_response):
+                loaded["bundle"] = ondemand_file_response
+
+        monkeypatch.setattr(client_mod, "ClientTransaction", FakeCT)
+        monkeypatch.setattr(client, "_ct_cache_path", lambda: str(cache_file))
+        monkeypatch.setattr(client, "_authed_url_fetch", lambda url, headers=None: (_ for _ in ()).throw(
+            AttributeError("'NoneType' object has no attribute 'group'")
+        ))
+        monkeypatch.setattr(client_mod, "_update_features_from_html", lambda html: None)
+
+        client._ensure_client_transaction()
+
+        assert loaded.get("bundle") == "cached bundle"
+        assert client._client_transaction is not None
